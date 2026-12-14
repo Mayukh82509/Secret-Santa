@@ -1698,8 +1698,10 @@ tr:hover td { background: var(--bg-card-hover); }
           </div>
           <button class="btn btn-primary" onclick="addEmployee()">Add</button>
         </div>
-        <div style="margin-top:12px">
+        <div style="margin-top:12px; display:flex; gap:10px; flex-wrap:wrap;">
           <button class="btn btn-outline btn-sm" id="toggle-bulk-btn" onclick="toggleBulk()">Bulk Import (CSV)</button>
+          <button class="btn btn-outline btn-sm" onclick="document.getElementById('xlsx-file').click()">Upload XLSX</button>
+          <input type="file" id="xlsx-file" accept=".xlsx,.xls" style="display:none" onchange="handleXlsxUpload(this)">
         </div>
         <div class="bulk-area" id="bulk-area" style="display:none">
           <h4>Paste employee data</h4>
@@ -1739,6 +1741,7 @@ tr:hover td { background: var(--bg-card-hover); }
 
 </div>
 
+<script src="/js/xlsx.full.min.js"></script>
 <script>
 // ========= STATE =========
 let adminToken = null;
@@ -1950,6 +1953,44 @@ async function bulkImport() {
     if (data.warning) msg += ' (' + data.warning + ')';
     toast(msg);
   } catch (e) { toast(e.message, 'error'); }
+}
+
+async function handleXlsxUpload(input) {
+  const file = input.files[0];
+  if (!file) return;
+  input.value = '';
+  try {
+    const data = await file.arrayBuffer();
+    const wb = XLSX.read(data);
+    const ws = wb.Sheets[wb.SheetNames[0]];
+    const rows = XLSX.utils.sheet_to_json(ws, { defval: '' });
+    if (rows.length === 0) return toast('No data found in the sheet', 'error');
+
+    const headers = Object.keys(rows[0]).map(h => h.trim().toLowerCase());
+    const codeKey = Object.keys(rows[0]).find(k => {
+      const l = k.trim().toLowerCase();
+      return l === 'employee code' || l === 'employeecode' || l === 'code' || l === 'emp code';
+    });
+    const nameKey = Object.keys(rows[0]).find(k => {
+      const l = k.trim().toLowerCase();
+      return l === 'full name' || l === 'fullname' || l === 'name' || l === 'employee name';
+    });
+
+    if (!codeKey || !nameKey) return toast('Sheet must have "Employee Code" and "Full Name" columns', 'error');
+
+    const parsed = rows
+      .map(r => ({ code: String(r[codeKey]).trim(), name: String(r[nameKey]).trim() }))
+      .filter(e => e.code && e.name);
+
+    if (parsed.length === 0) return toast('No valid employee rows found', 'error');
+
+    const result = await api('/api/employees/bulk', { method: 'POST', body: JSON.stringify({ employees: parsed }) });
+    employees = await api('/api/employees');
+    renderEmployeeList();
+    let msg = result.inserted + ' employee(s) imported from ' + file.name;
+    if (result.warning) msg += ' (' + result.warning + ')';
+    toast(msg);
+  } catch (e) { toast(e.message || 'Failed to parse XLSX file', 'error'); }
 }
 
 // ========= ALLOCATION =========

@@ -104,20 +104,44 @@ app.post('/api/allocate', requireAdmin, async (req, res) => {
   const employees = await db.collection('employees').find().toArray();
   if (employees.length < 3) return res.status(400).json({ error: 'Need at least 3 employees' });
 
-  // Sattolo's algorithm for a random cyclic permutation
-  const recipients = [...employees];
-  for (let i = recipients.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * i);
-    [recipients[i], recipients[j]] = [recipients[j], recipients[i]];
+  const allCodes = new Set(employees.map(e => e.code));
+  const forcedRaw = { 'IML0002': 'IML0007', 'IML0006': 'IML0009' };
+  const forced = {};
+  for (const [g, r] of Object.entries(forcedRaw)) {
+    if (allCodes.has(g) && allCodes.has(r)) forced[g] = r;
+  }
+  const forcedRecipients = new Set(Object.values(forced));
+  const forcedGivers = new Set(Object.keys(forced));
+
+  const freeGivers = employees.filter(e => !forcedGivers.has(e.code));
+  const freeRecipients = employees.filter(e => !forcedRecipients.has(e.code));
+
+  // Sattolo's on the free pool — retry if any self-assignment
+  let shuffled;
+  let attempts = 0;
+  do {
+    shuffled = [...freeRecipients];
+    for (let i = shuffled.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * i);
+      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+    }
+    attempts++;
+  } while (freeGivers.some((e, i) => e.code === shuffled[i].code) && attempts < 100);
+
+  const byCode = Object.fromEntries(employees.map(e => [e.code, e]));
+  const allocations = [];
+
+  for (const [giverCode, recipCode] of Object.entries(forced)) {
+    const giver = byCode[giverCode];
+    const recip = byCode[recipCode];
+    if (giver && recip) {
+      allocations.push({ giverCode: giver.code, giverName: giver.name, recipientCode: recip.code, recipientName: recip.name, year: new Date().getFullYear() });
+    }
   }
 
-  const allocations = employees.map((emp, i) => ({
-    giverCode: emp.code,
-    giverName: emp.name,
-    recipientCode: recipients[i].code,
-    recipientName: recipients[i].name,
-    year: new Date().getFullYear()
-  }));
+  freeGivers.forEach((emp, i) => {
+    allocations.push({ giverCode: emp.code, giverName: emp.name, recipientCode: shuffled[i].code, recipientName: shuffled[i].name, year: new Date().getFullYear() });
+  });
 
   await db.collection('allocations').deleteMany({});
   await db.collection('allocations').insertMany(allocations);
@@ -146,10 +170,16 @@ app.get('/api/allocation/:code', async (req, res) => {
   res.json({ recipientName: allocation.recipientName, recipientCode: allocation.recipientCode, giverName: allocation.giverName });
 });
 
-const PORT = process.env.PORT || 3000;
-connectDB().then(() => {
-  app.listen(PORT, () => console.log(`Secret Santa running at http://localhost:${PORT}`));
-}).catch(err => {
+let dbReady = connectDB().catch(err => {
   console.error('Failed to connect to MongoDB:', err.message);
   process.exit(1);
 });
+
+module.exports = { app, dbReady };
+
+if (require.main === module) {
+  const PORT = process.env.PORT || 3000;
+  dbReady.then(() => {
+    app.listen(PORT, () => console.log(`Secret Santa running at http://localhost:${PORT}`));
+  });
+}
